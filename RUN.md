@@ -212,3 +212,22 @@ SLURM logs → `logs/matrix_<JOBID>.out` / `.err`
 2. Add its `NUM_CLASSES` and `INPUT_CHANNELS` entries in `src/utils/constants.py`.
 3. Run `python main.py --dataset <name> --check_data`, then
    `python run_matrix.py --dataset <name> --num_clients <clients>`.
+
+---
+
+## 9 · Server Notes
+
+```bash
+cd /home/rahulr/PL_PolypGen/
+source PLenv/bin/activate
+rm results_matrix.csv
+srun --partition=h100 --gres=gpu:1 --time=24:00:00 --pty bash -i
+python3 run_matrix.py --gpu_id=0 --global_epoch=20 --local_epoch=5 --batch_size=32
+
+
+tmux ls
+tmux attach -t 0
+tmux kill-session -t 0
+
+rsync -avz rahulr@10.100.36.74:/home/rahulr/PL_PolypGen ~/Desktop/
+```
