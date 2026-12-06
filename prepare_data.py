@@ -10,6 +10,7 @@ Convert the downloaded datasets into the fast layout main.py reads (see DATASETS
 Decoding full-size JPEGs in every one of the 408 runs would dominate run time; this does it once.
 
 Examples:
+  python prepare_data.py fed_isic2019 --from_hf        # easiest: Hugging Face flwrlabs/fed-isic2019 (144 MB)
   python prepare_data.py fed_isic2019 --raw_dir /data/raw/isic2019 --split_csv /data/raw/isic2019/train_test_split
   python prepare_data.py hyperkvasir  --raw_dir /data/raw/hyper-kvasir/labeled-images
   python prepare_data.py bloodmnist   --raw_dir /data/raw/bloodmnist        # or --download
@@ -33,16 +34,20 @@ BLOODMNIST_URL = "https://zenodo.org/records/10519652/files/bloodmnist_{size}.np
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 
-def load_resized(path_and_size):
+def resize_crop(img: Image.Image, size: int) -> np.ndarray:
     """Resize the shorter side to `size`, then centre-crop to size x size (keeps the aspect ratio)."""
-    path, size = path_and_size
-    img = Image.open(path).convert("RGB")
+    img = img.convert("RGB")
     w, h = img.size
     scale = size / min(w, h)
     img = img.resize((max(size, round(w * scale)), max(size, round(h * scale))), Image.BILINEAR)
     w, h = img.size
     left, top = (w - size) // 2, (h - size) // 2
     return np.asarray(img.crop((left, top, left + size, top + size)), dtype=np.uint8)
+
+
+def load_resized(path_and_size):
+    path, size = path_and_size
+    return resize_crop(Image.open(path), size)
 
 
 def write_images(paths, size, out_dir: Path, workers: int):
@@ -77,6 +82,45 @@ def find_image(raw_dir: Path, stem: str):
             if p.exists():
                 return p
     return None
+
+
+HF_ISIC = "flwrlabs/fed-isic2019"
+
+
+def isic_from_rows(rows, size: int, out_dir: Path, classes=None):
+    """rows: sized iterable of dicts with 'image' (PIL), 'label' (0-7), 'center' (0-5)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    images = np.lib.format.open_memmap(out_dir / "images.npy", mode="w+", dtype=np.uint8, shape=(len(rows), size, size, 3))
+    labels, groups = [], []
+    for i, row in enumerate(rows):
+        images[i] = resize_crop(row["image"], size)
+        labels.append(int(row["label"]))
+        groups.append(int(row["center"]))
+        if (i + 1) % 2000 == 0:
+            print(f"  {i + 1}/{len(rows)} images", flush=True)
+    images.flush()
+    save_meta(out_dir, labels, list(classes or ISIC_CLASSES), groups)
+
+
+def prepare_isic_hf(args):
+    """
+    Fed-ISIC2019 from Hugging Face (Flower's copy of FLamby's version: same 23,247 images, same 6
+    centers, images already shrunk, about 144 MB). Its train and test splits are merged; main.py
+    makes its own stratified split inside each hospital, as for every dataset.
+    Needs: pip install datasets
+    """
+    try:
+        from datasets import concatenate_datasets, load_dataset
+    except ImportError:
+        sys.exit("pip install datasets   (needed for --from_hf)")
+    ds = load_dataset(HF_ISIC, cache_dir=args.raw_dir)
+    full = concatenate_datasets([ds[s] for s in ds.keys()])
+    # The Hub copy names its labels "0".."7"; they are FLamby's targets, in ISIC_CLASSES order.
+    names = getattr(full.features.get("label"), "names", None)
+    if names and len(names) != len(ISIC_CLASSES):
+        sys.exit(f"Expected 8 classes in {HF_ISIC}, found {len(names)}: {names}")
+    print(f"Fed-ISIC2019 (Hugging Face): {len(full)} images; labels 0-7 = {ISIC_CLASSES}")
+    isic_from_rows(full, args.size, Path(args.out_dir or "data/fed_isic2019"))
 
 
 def prepare_isic(args):
@@ -159,9 +203,13 @@ def main():
     parser.add_argument("--size", type=int, default=None, help="Image size (default 224; BloodMNIST 64)")
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     parser.add_argument("--download", action="store_true", help="BloodMNIST: download the npz if missing")
+    parser.add_argument("--from_hf", action="store_true", help=f"Fed-ISIC2019: load from Hugging Face ({HF_ISIC})")
     args = parser.parse_args()
     if args.size is None:
         args.size = 64 if args.dataset == "bloodmnist" else 224
+    if args.dataset == "fed_isic2019" and args.from_hf:
+        prepare_isic_hf(args)
+        return
     if args.dataset != "bloodmnist" and not args.raw_dir:
         parser.error("--raw_dir is required")
     {"fed_isic2019": prepare_isic, "hyperkvasir": prepare_hyperkvasir, "bloodmnist": prepare_bloodmnist}[args.dataset](args)

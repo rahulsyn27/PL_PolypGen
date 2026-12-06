@@ -24,3 +24,6 @@ PyYAML>=6.0
 
 # Unit tests (python -m pytest tests -q)
 pytest>=7.0
+
+# Only for "prepare_data.py fed_isic2019 --from_hf" (Hugging Face download)
+datasets>=2.14

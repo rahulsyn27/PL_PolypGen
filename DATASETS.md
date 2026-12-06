@@ -6,7 +6,7 @@ server. Raw downloads can go anywhere; `data/raw/` is used below and is git-igno
 | Dataset | Clients | Classes | Size to download | Folder main.py reads |
 |---|---|---|---|---|
 | PolypGen | 6 real hospitals | 2 (polyp / no polyp) | already on the server | `data/PolypGen` |
-| Fed-ISIC2019 | 6 real hospitals (FLamby split) | 8 | about 9.8 GB | `data/fed_isic2019` |
+| Fed-ISIC2019 | 6 real hospitals (FLamby split) | 8 | 144 MB from Hugging Face (9.8 GB original) | `data/fed_isic2019` |
 | HyperKvasir (labelled images) | pooled, split into 6 | 23 (small ones dropped, see below) | several GB | `data/hyperkvasir` |
 | BloodMNIST | pooled, split into 6 | 8 | about 60 MB at 64 px | `data/bloodmnist` |
 
@@ -28,27 +28,23 @@ Synapse `syn26376615` (PolypGen2021_MultiCenterData_v3), unzipped so that
 
 ## 2. Fed-ISIC2019
 
-The images come from the ISIC 2019 challenge. The assignment of images to the 6 hospitals comes from
-FLamby (Owkin's federated benchmark), which ships it as one CSV file.
+**Easiest: from Hugging Face** ([flwrlabs/fed-isic2019](https://huggingface.co/datasets/flwrlabs/fed-isic2019),
+Flower's copy of the FLamby version: same 23,247 images and same 6 hospitals, images already shrunk,
+about 144 MB, licence CC BY-NC 4.0):
 
-1. Accept the ISIC licence (CC BY-NC) at https://challenge.isic-archive.com/data/ (2019 section).
-2. Download the training images (about 9.8 GB) and unzip:
-   ```bash
-   mkdir -p data/raw/isic2019 && cd data/raw/isic2019
-   wget https://isic-archive.s3.amazonaws.com/challenges/2019/ISIC_2019_Training_Input.zip
-   unzip -q ISIC_2019_Training_Input.zip      # creates ISIC_2019_Training_Input/
-   ```
-3. Download FLamby's hospital split file into the same folder:
-   ```bash
-   wget -O train_test_split https://raw.githubusercontent.com/owkin/FLamby/main/flamby/datasets/fed_isic2019/dataset_creation_scripts/train_test_split
-   cd ../../..
-   ```
-   It lists 23,247 images with their class (`target`, 0-7) and hospital (`center`, 0-5).
-   FLamby's own train/test column is ignored; main.py makes its own split inside each hospital.
-4. Prepare (resizes to 224 x 224 with a centre crop; takes a while, uses all CPU cores):
-   ```bash
-   python prepare_data.py fed_isic2019 --raw_dir data/raw/isic2019
-   ```
+```bash
+pip install datasets
+python prepare_data.py fed_isic2019 --from_hf
+```
+
+It downloads to the Hugging Face cache (or `--raw_dir`), merges its train and test splits (main.py
+makes its own split inside each hospital) and writes `data/fed_isic2019/`. The Hub copy has columns
+`image`, `label` and `center` (18,597 train + 4,650 test = 23,247 images); its labels are named "0"-"7",
+which are FLamby's targets, so the class names written are MEL, NV, BCC, AK, BKL, DF, VASC, SCC.
+
+**Alternative: from the original ISIC files** (about 9.8 GB), if Hugging Face is blocked on the server.
+The images come from the ISIC 2019 challenge; the assignment of images to the 6 hospitals comes from
+FLamby (Owkin's federated benchmark), which ships it as one CSV file.
 
 Expected: 23,247 images; images per hospital 12,413 / 3,954 / 3,363 / 2,259 / 819 / 439.
 Classes: MEL, NV, BCC, AK, BKL, DF, VASC, SCC.
