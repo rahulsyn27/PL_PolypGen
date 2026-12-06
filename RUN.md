@@ -1,219 +1,140 @@
-# PL_PolypGen — How to Run
+# PL_PolypGen — How to Run (Phase 1 re-run, 4 datasets)
 
-All commands are meant to be run from the **repo root** (`PL_PolypGen/`).
+All commands run from the repo root on the Linux GPU server. The plan behind this code is
+"Phase 1 re-run Methods and dataset" (methods, datasets, run count and scoring rules).
 
 ---
 
-## 0 · One-time Setup
+## 0 · One-time setup
 
 ```bash
-# Create and activate a virtual environment (recommended)
-python3 -m venv venv
-source venv/bin/activate
-
-# Install all dependencies
+python3 -m venv PLenv && source PLenv/bin/activate
+nvidia-smi                                   # note the CUDA version the driver supports
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121   # match your driver
 pip install -r requirements.txt
+python -m pytest tests -q                    # unit tests for the switches and scoring (CPU, < 1 min)
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
----
+## 1 · Data
 
-## 1 · Dataset
-
-Unzip the PolypGen release (Synapse: syn26376615) so the official folders sit at `data/PolypGen/`:
-
-```
-data/PolypGen/
-├── data_C1/
-│   ├── images_C1/   ← single frames (.jpg)
-│   └── masks_C1/    ← matching masks (<name>_mask.jpg)
-├── data_C2/ … data_C5/
-└── data_C6/
-```
-
-Linux paths are case-sensitive: `data/PolypGen` and `data/polypgen` are different folders.
-If your data lives somewhere else, pass `--data_dir /path/to/PolypGen` to any command below.
-
-Check the data before a long run (prints each client's train/test sizes and label counts, then exits):
-```bash
-python main.py --check_data
-```
-
-A frame's label is 1 if its mask contains a polyp, else 0. The single frames are mostly polyp frames
-(1,412 of 1,537), so read balanced accuracy and the majority baseline alongside plain accuracy.
-
----
-
-## 2 · Single Experiment
-
-### Baseline — FedAvg, natural center split (default)
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --local_epoch 5 \
-    --batch_size 32 \
-    --lr 0.01 \
-    --data_dir data/PolypGen
-```
-
-### FedBN — keep Batch Norm layers local (best for sensor heterogeneity)
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --p2_fedbn \
-    --data_dir data/PolypGen
-```
-
-### FedRep — keep classification head local
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --p1_fedrep \
-    --data_dir data/PolypGen
-```
-
-### FedNova — normalised aggregation for system heterogeneity
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --h3_system_heterogeneity \
-    --p3_fednova \
-    --data_dir data/PolypGen
-```
-
-### Maximum heterogeneity — all problems + FedBN fix
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --h1_label_skew \
-    --h3_system_heterogeneity \
-    --p2_fedbn \
-    --data_dir data/PolypGen
-```
-
-### Full combination — all three fixes enabled
-```bash
-python main.py \
-    --seed 42 \
-    --global_epoch 20 \
-    --h1_label_skew \
-    --h3_system_heterogeneity \
-    --p1_fedrep \
-    --p2_fedbn \
-    --p3_fednova \
-    --data_dir data/PolypGen
-```
-
----
-
-## 3 · Full 96-Run Matrix (no SLURM)
-
-Runs all 96 combinations of H1/H3 × P1/P2/P3 × seeds {42, 100, 999}, with H2 fixed on
-(every client keeps its own center). It checks the data first and stops if it cannot load it.
-Results are written row-by-row to `results_<dataset>.csv` (here `results_polypgen.csv`) and each
-run's full output to `logs/<dataset>/`. Re-running the same command resumes: successful runs are
-skipped and failed ones are retried.
+See **DATASETS.md** for downloads and `prepare_data.py`. Then check each dataset (prints every
+client's train/test size and class counts, and which classes are too small to score):
 
 ```bash
-python run_matrix.py \
-    --gpu_id 0 \
-    --dataset polypgen \
-    --data_dir data/PolypGen \
-    --global_epoch 20 \
-    --local_epoch 5 \
-    --batch_size 32 \
-    --lr 0.01
+python main.py --dataset polypgen --check_data
+python main.py --dataset fed_isic2019 --check_data
+python main.py --dataset hyperkvasir --check_data
+python main.py --dataset bloodmnist --check_data
 ```
 
-Dry-run (checks the data, then prints commands without training):
-```bash
-python run_matrix.py --dry_run
-```
+## 2 · What gets run
 
----
+| | |
+|---|---|
+| Datasets | polypgen, fed_isic2019 (real hospitals, H2 on) · hyperkvasir, bloodmnist (pooled, H2 off, 6 clients) |
+| H settings | H1 on/off × H3 on/off |
+| Methods | FedAvg, P1, P2, P3, P1+P2, P1+P3, P2+P3, P1+P2+P3 in every setting; Local-only only with H3 off |
+| Seeds | 42, 100, 999 |
+| Runs | 102 per dataset, **408 total** |
 
-## 4 · Full 96-Run Matrix via SLURM
+P1 = FedPer (head stays local) · P2 = FedBN (all BatchNorm layers stay local) ·
+P3 = FedNova (step-normalised averaging, now with the momentum correction) ·
+Local-only = each client trains alone.
 
-```bash
-# Make sure logs/ exists (submit_matrix.sh does this automatically)
-sbatch submit_matrix.sh
-```
+## 3 · Timing run first
 
-Monitor job:
-```bash
-squeue -u $USER
-tail -f logs/matrix_<JOBID>.out
-```
-
----
-
-## 5 · React Front-end (Interactive Simulation UI)
+Run one of the slowest settings (H3 on, so some clients train 4x) for 2 rounds on each dataset and
+multiply up, before submitting 408 runs:
 
 ```bash
-npm install
-npm run dev       # dev server on http://0.0.0.0:3000
-npm run build     # production static build → dist/
+python main.py --dataset fed_isic2019 --h3_system_heterogeneity --global_epoch 2 --out_dir outputs_timing
 ```
 
----
+Each round prints its time. A full run is 20 rounds.
 
-## 6 · Argument Reference
+## 4 · Single run
+
+```bash
+python main.py --dataset polypgen --seed 42                      # FedAvg, real hospitals
+python main.py --dataset polypgen --seed 42 --p2_fedbn           # FedBN
+python main.py --dataset fed_isic2019 --h1_label_skew --h3_system_heterogeneity --p1_fedper --p3_fednova
+python main.py --dataset bloodmnist --h1_label_skew --local_only  # local-only baseline
+```
+
+Outputs of a run named e.g. `seed42_H110_P010` (H1 H2 H3, then P1 P2 P3, or `local`):
+- `outputs/<dataset>/results/<run>.json` — every score, per client and per run
+- `outputs/<dataset>/logits/<run>.npz` — raw test logits, labels, client ids (for the CIs and Phase 2 calibration)
+- `splits/<dataset>/...json` — the client split, created once and reused. Commit this folder after the first runs.
+
+## 5 · Full matrix
+
+```bash
+python run_matrix.py --dataset all            # 408 runs, or one dataset: --dataset polypgen
+python run_matrix.py --dataset all --dry_run  # check data and print commands only
+sbatch submit_matrix.sh                       # SLURM, all datasets
+sbatch submit_matrix.sh fed_isic2019          # SLURM, one dataset per job (can run in parallel)
+```
+
+Stopping is safe: re-running skips every run whose result JSON exists. Per-dataset CSV:
+`results_<dataset>.csv`; full output of each run: `logs/<dataset>/<run>.log`.
+
+Optional: `--include_h2_off` adds a pooled (H2 off) version of PolypGen and Fed-ISIC2019 as a
+within-dataset control for H2 (+102 runs each). `--pretrained` starts from ImageNet weights
+(Phase 1 trained from scratch; keep the same choice for all 408 runs).
+
+## 6 · Scoring and comparison
+
+```bash
+python analyze_results.py --out_dir outputs --out analysis
+```
+
+- Per client: **balanced accuracy** over classes with at least 5 test images (smaller classes are
+  excluded and listed), plus **macro-AUROC** from the logits (no 0.5 threshold).
+- Per run: **mean** (each client equal) and **worst** client balanced accuracy, their **gap**, and
+  **sample-weighted accuracy**.
+- Against FedAvg (and against Local-only in H3-off settings): **paired by seed**, Delta = method − baseline
+  on the same test images, with a **95% bootstrap CI** (test images resampled inside each client).
+- Verdict per dataset and setting: **help** if Delta > 0 on all 3 seeds and the CI is above 0, for both
+  the mean and the worst client; **hurt** for the opposite; otherwise **tie**.
+- Across datasets: a **win/tie/loss table** with effect sizes, split into real hospitals (H2 on) and
+  pooled (H2 off). No cross-dataset significance test (4 datasets cannot reach p < 0.05).
+
+Files: `analysis/summary.md` (readable), `summary.csv`, `win_tie_loss.csv`, `deltas_per_seed.csv`.
+
+## 7 · Argument reference (main.py)
 
 | Flag | Default | Description |
-|------|---------|-------------|
-| `--seed` | 42 | Random seed |
-| `--global_epoch` | 20 | FL communication rounds |
-| `--local_epoch` | 5 | Base local training epochs per client |
-| `--batch_size` | 32 | Mini-batch size |
-| `--lr` | 0.01 | SGD learning rate |
-| `--momentum` | 0.9 | SGD momentum |
-| `--dataset` | `polypgen` | Dataset to run on (registered in `src/utils/datasets.py`) |
-| `--data_dir` | `data/PolypGen` | Path to dataset root (default depends on `--dataset`) |
-| `--check_data` | off | Load the data, print each client's split and exit |
-| `--device` | auto | `cuda` or `cpu` (auto-detected) |
-| `--h1_label_skew` | off | Enable Dirichlet Dir(0.1) label skew |
-| `--h2_feature_shift` | **on** | Map each client to its own hospital center (use `--H2=false` to pool centers) |
-| `--h3_system_heterogeneity` | off | Enable 1×/2×/4× local epoch multipliers |
-| `--p1_fedrep` | off | FedRep: keep classification head private |
-| `--p2_fedbn` | off | FedBN: keep batch norm layers private |
-| `--p3_fednova` | off | FedNova: τ-normalised aggregation |
+|---|---|---|
+| `--dataset` | polypgen | polypgen, fed_isic2019, hyperkvasir, bloodmnist |
+| `--data_dir` | `data/<dataset>` (`data/PolypGen`) | Dataset folder |
+| `--seed` | 42 | Seed (also fixes the split) |
+| `--global_epoch` / `--local_epoch` | 20 / 5 | Rounds / base local epochs |
+| `--batch_size` / `--lr` / `--momentum` | 32 / 0.01 / 0.9 | SGD settings |
+| `--model` | resnet18 | resnet18, resnet34, simplecnn |
+| `--pretrained` | off | ImageNet weights |
+| `--amp` | true | Mixed precision on CUDA (bf16 if supported, else fp16) |
+| `--num_clients` | 6 | Clients for pooled datasets |
+| `--dirichlet_alpha` | 0.1 | H1 strength |
+| `--min_client_samples` | 20 | Minimum images per client after the H1 split |
+| `--min_test_per_class` | 5 | Classes with fewer test images in a client are not scored |
+| `--min_class_images` | 100 | HyperKvasir: drop classes with fewer images |
+| `--h1_label_skew` / `--h3_system_heterogeneity` | off | H1 / H3 |
+| `--h2_feature_shift` | on for sites datasets | `--h2_feature_shift false` pools a sites dataset |
+| `--p1_fedper` (`--p1_fedrep`) / `--p2_fedbn` / `--p3_fednova` | off | P1 / P2 / P3 |
+| `--local_only` | off | No federation |
+| `--check_data` | off | Print the split and exit |
+| `--out_dir` / `--split_dir` | outputs / splits | Where results and splits go |
 
----
+## 8 · What changed from Phase 1
 
-## 7 · Output
-
-```
-FINAL_TEST_ACCURACY: 88.4200      ← mean % across clients
-FINAL_BALANCED_ACCURACY: 71.2000  ← mean of each client's per-label recall
-FINAL_MACRO_F1: 69.8000
-FINAL_JS_DIVERGENCE: 0.041823     ← label distribution heterogeneity [0,1]
-FINAL_BN_DISTANCE:   0.218741     ← distance between clients' BN statistics
-CLIENT_1_ACCURACY: 91.35
-CLIENT_1_BALANCED_ACCURACY: 75.00
-CLIENT_1_MACRO_F1: 73.10
-CLIENT_1_MAJORITY: 98.04          ← accuracy of always predicting the most common test label
-…
-```
-
-Full matrix results → `results_<dataset>.csv`
-Per-run output → `logs/<dataset>/seed<seed>_H<h1h2h3>_P<p1p2p3>.log`
-SLURM logs → `logs/matrix_<JOBID>.out` / `.err`
-
----
-
-## 8 · Adding Another Dataset
-
-1. Write a loader in `src/utils/datasets.py` that returns one `Dataset` per client (site), each
-   yielding `(image_tensor, label)`, and register it in `DATASETS` and `DEFAULT_DATA_DIRS`.
-2. Add its `NUM_CLASSES` and `INPUT_CHANNELS` entries in `src/utils/constants.py`.
-3. Run `python main.py --dataset <name> --check_data`, then
-   `python run_matrix.py --dataset <name> --num_clients <clients>`.
-
----
+- Three new datasets (Fed-ISIC2019, HyperKvasir, BloodMNIST) and `prepare_data.py`.
+- FedNova normalises by the momentum-aware step count (Phase 1 used the raw step count with momentum 0.9).
+- Local-only baseline; P1 renamed FedPer (what it always was: the head stays local).
+- H1 on pooled data no longer gives an empty client a copy of other clients' images; it redraws or stops with an error.
+- Train/test split keeps at least 5 test images per class when the class has 10 or more images.
+- New scores (above), result JSON + logits per run, splits saved and reused, analysis script.
+- Mixed precision on GPU.
 
 ## 9 · Server Notes
 
