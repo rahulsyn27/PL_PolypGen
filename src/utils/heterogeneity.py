@@ -7,63 +7,51 @@ import torch
 def dirichlet_partition(
     dataset,
     num_clients: int = 6,
-    beta: float = 0.5,
-    min_samples_per_client: int = 10,
-    seed: int = 42
+    beta: float = 0.1,
+    min_samples_per_client: int = 20,
+    seed: int = 42,
+    max_retries: int = 200,
 ) -> Dict[int, List[int]]:
     """
-    Partition dataset indices across clients using Dirichlet distribution for label skew (H1).
-    
+    Partition pooled indices across clients with a Dirichlet label skew (H1).
+    Every image goes to exactly one client. The split is redrawn until every client holds at least
+    min_samples_per_client images; if that never happens an error is raised instead of silently
+    giving a client duplicated images (the Phase 1 fallback did that).
+
     Args:
         dataset: PyTorch dataset with .targets attribute, or the label array itself
-        num_clients: Number of clients (default 6)
-        beta: Dirichlet concentration parameter (lower = more heterogeneous, alpha=0.1 vs alpha=100)
-        min_samples_per_client: Minimum samples per client
+        num_clients: Number of clients
+        beta: Dirichlet concentration (alpha). Lower = more skewed (0.1 = strong skew)
+        min_samples_per_client: Minimum images per client
         seed: Random seed for reproducibility
-    
+        max_retries: Number of redraws before giving up
+
     Returns:
         Dict mapping client_id -> list of sample indices
     """
-    np.random.seed(seed)
-    
+    rng = np.random.RandomState(seed)
     targets = getattr(dataset, "targets", dataset)
-    if hasattr(targets, 'numpy'):
+    if hasattr(targets, "numpy"):
         targets = targets.numpy()
     targets = np.array(targets, dtype=np.int64)
-    
-    label_set = set(np.unique(targets))
-    
-    indices_per_label = {label: np.where(targets == label)[0] for label in label_set}
-    
-    partition = {client_id: [] for client_id in range(num_clients)}
-    min_size = 0
-    
-    max_retries = 20
-    retry = 0
-    while min_size < min_samples_per_client and retry < max_retries:
-        retry += 1
-        for client_id in range(num_clients):
-            partition[client_id] = []
-        
-        for label in label_set:
-            np.random.shuffle(indices_per_label[label])
-            distribution = np.random.dirichlet(np.repeat(beta, num_clients))
-            cumulative = np.cumsum(distribution) * len(indices_per_label[label])
-            split_positions = cumulative.astype(int)[:-1]
-            split_indices = np.split(indices_per_label[label], split_positions)
-            
-            for client_id in range(num_clients):
-                partition[client_id].extend(split_indices[client_id].tolist())
-        
-        min_size = min(len(indices) for indices in partition.values())
-    
-    # Fallback if any client has too few
-    if min_size == 0:
-        for client_id in range(num_clients):
-            if len(partition[client_id]) == 0:
-                partition[client_id] = list(range(len(targets)))[:min_samples_per_client]
-                
-    return partition
+    labels = np.unique(targets)
+
+    for _ in range(max_retries):
+        partition = {client_id: [] for client_id in range(num_clients)}
+        for label in labels:
+            label_indices = np.where(targets == label)[0]
+            rng.shuffle(label_indices)
+            proportions = rng.dirichlet(np.repeat(beta, num_clients))
+            split_positions = (np.cumsum(proportions) * len(label_indices)).astype(int)[:-1]
+            for client_id, chunk in enumerate(np.split(label_indices, split_positions)):
+                partition[client_id].extend(chunk.tolist())
+        if min(len(v) for v in partition.values()) >= min_samples_per_client:
+            return partition
+
+    raise RuntimeError(
+        f"Dirichlet split (alpha={beta}) could not give all {num_clients} clients >= "
+        f"{min_samples_per_client} images in {max_retries} draws. Lower --min_client_samples or the client count."
+    )
 
 
 def center_label_skew_partition(
@@ -118,17 +106,16 @@ def stratified_train_test_split(
     indices: List[int],
     labels: np.ndarray,
     train_ratio: float = 0.8,
-    seed: int = 42
+    seed: int = 42,
+    min_test_per_class: int = 5,
 ) -> Tuple[List[int], List[int]]:
     """
     Split a client's indices per label, so train and test keep the same label mix.
-    A label with a single sample goes to train.
 
-    Args:
-        indices: Sample indices held by the client
-        labels: Labels addressable by those indices
-        train_ratio: Fraction of each label used for training
-        seed: Random seed for reproducibility
+    Each label normally sends (1 - train_ratio) of its images to test. When a label has at least
+    2 * min_test_per_class images, its test share is raised to min_test_per_class if needed, so
+    every class that can be scored (see metrics.client_metrics) has enough test images.
+    A label with a single image goes to train.
 
     Returns:
         Tuple of (train indices, test indices)
@@ -141,9 +128,12 @@ def stratified_train_test_split(
     for label in np.unique(client_labels):
         label_indices = indices[client_labels == label]
         rng.shuffle(label_indices)
-        split = max(1, int(train_ratio * len(label_indices)))
-        train.extend(label_indices[:split].tolist())
-        test.extend(label_indices[split:].tolist())
+        n = len(label_indices)
+        n_test = n - max(1, int(train_ratio * n))
+        if n >= 2 * min_test_per_class:
+            n_test = max(n_test, min_test_per_class)
+        train.extend(label_indices[: n - n_test].tolist())
+        test.extend(label_indices[n - n_test:].tolist())
 
     return train, test
 
@@ -193,7 +183,7 @@ class HeterogeneousClientTrainer:
             self.client_multipliers[client_id] = multiplier
         return self.base_local_epochs * self.client_multipliers[client_id]
     
-    def train(self, client_id: int, model, train_loader, optimizer, criterion, device):
+    def train(self, client_id: int, model, train_loader, optimizer, criterion, device, amp_dtype=None, scaler=None):
         """
         Train loop with system heterogeneity tracking.
         
@@ -211,12 +201,18 @@ class HeterogeneousClientTrainer:
         
         for epoch in range(local_epochs):
             for batch_idx, (data, target) in enumerate(train_loader):
-                data, target = data.to(device), target.to(device)
-                optimizer.zero_grad()
-                output = model(data)
-                loss = criterion(output, target)
-                loss.backward()
-                optimizer.step()
+                data, target = data.to(device, non_blocking=True), target.to(device, non_blocking=True)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+                    output = model(data)
+                    loss = criterion(output, target)
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    optimizer.step()
                 steps_completed += 1
                 total_loss += loss.item() * len(target)
                 sample_count += len(target)

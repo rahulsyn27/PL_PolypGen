@@ -109,6 +109,9 @@ INPUT_CHANNELS = {
     "svhn": 3,
     "usps": 1,
     "polypgen": 3,
+    "fed_isic2019": 3,
+    "hyperkvasir": 3,
+    "bloodmnist": 3,
 }
 
 # (C, H, W)
@@ -118,6 +121,9 @@ DATA_SHAPE = {
     "svhn": (3, 32, 32),
     "usps": (1, 16, 16),
     "polypgen": (3, 224, 224),
+    "fed_isic2019": (3, 224, 224),
+    "hyperkvasir": (3, 224, 224),
+    "bloodmnist": (3, 64, 64),
 }
 
 NUM_CLASSES = {
@@ -126,6 +132,9 @@ NUM_CLASSES = {
     "svhn": 10,
     "usps": 10,
     "polypgen": 2,
+    "fed_isic2019": 8,
+    "bloodmnist": 8,
+    # hyperkvasir: depends on --min_class_images, read from the data at run time
 }
 
 DATA_MEAN = {

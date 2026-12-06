@@ -62,3 +62,13 @@ results_matrix.csv
 # matrix results, per-run logs and local datasets
 logs/
 data/PolypGen
+
+# Phase 1 re-run: prepared datasets, raw downloads, per-run outputs and analysis
+# (splits/ is NOT ignored: commit it after the first run so every rerun uses the same splits)
+data/raw/
+data/fed_isic2019/
+data/hyperkvasir/
+data/bloodmnist/
+*.npz
+outputs/
+analysis/
