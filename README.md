@@ -1,5 +1,9 @@
 # PL_PolypGen - Personalized Federated Learning Benchmark (React App)
 
+> **Phase 1 re-run (Dec 2026):** the Python code now runs the 408-run matrix on four datasets
+> (PolypGen, Fed-ISIC2019, HyperKvasir, BloodMNIST). Start with [RUN.md](RUN.md) and
+> [DATASETS.md](DATASETS.md). The React app below is the older simulation UI.
+
 A web-based benchmarking and simulation suite for **Personalized Federated Learning** on medical polyp detection datasets (**PolypGen**), rewritten from the original Python/PyTorch FL-bench repository into a modern, responsive React + TypeScript application.
 
 ## 🧬 Overview

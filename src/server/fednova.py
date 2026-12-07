@@ -7,11 +7,30 @@ import torch.nn as nn
 BN_BUFFER_SUFFIXES = ("running_mean", "running_var", "num_batches_tracked")
 
 
+def fednova_normalizer(tau: int, momentum: float = 0.0) -> float:
+    """
+    FedNova's normalizing factor a_k = ||a_k||_1 for tau local steps (Wang et al., NeurIPS 2020).
+
+    Plain SGD: a_k = tau.
+    SGD with momentum rho (momentum buffer reset every round, as in main.py, which creates a new
+    optimizer per round): the step-t update carries (1 - rho^t) / (1 - rho) of the gradient, so
+    a_k = sum_{t=1..tau} (1 - rho^t) / (1 - rho). This matches the official FedNova code
+    (local_counter = local_counter * rho + 1; normalizer += local_counter).
+    Phase 1 used tau even with momentum 0.9, which under-normalised every client.
+    """
+    tau = max(1, int(tau))
+    if momentum <= 0:
+        return float(tau)
+    rho = float(momentum)
+    return float(sum((1.0 - rho ** t) / (1.0 - rho) for t in range(1, tau + 1)))
+
+
 def fednova_aggregate(
     client_params_list: List[Dict[str, torch.Tensor]],
     steps_completed_list: List[int],
     sample_weights_list: List[float],
     global_model_params: Optional[Dict[str, torch.Tensor]] = None,
+    momentum: float = 0.0,
 ) -> Dict[str, torch.Tensor]:
     """
     FedNova Server Aggregation (Fix P3).
@@ -45,7 +64,8 @@ def fednova_aggregate(
 
     # Effective local steps: tau_eff = sum_k (p_k * tau_k)
     # Ensure minimum tau of 1 to avoid division by zero
-    taus = [max(1, int(tau)) for tau in steps_completed_list]
+    # a_k replaces the raw step count tau_k (equal to it when momentum = 0)
+    taus = [fednova_normalizer(tau, momentum) for tau in steps_completed_list]
     tau_eff = sum(p * tau for p, tau in zip(p_k, taus))
 
     # Identify parameter keys present across clients
@@ -120,8 +140,9 @@ class FedNovaServer:
     FedNova Server implementing Fix P3.
     Intercepts client updates with steps_completed and executes normalized aggregation.
     """
-    def __init__(self, global_model: nn.Module):
+    def __init__(self, global_model: nn.Module, momentum: float = 0.0):
         self.global_model = global_model
+        self.momentum = momentum
 
     def aggregate(
         self,
@@ -154,6 +175,7 @@ class FedNovaServer:
             steps_completed_list=steps_completed_list,
             sample_weights_list=sample_weights_list,
             global_model_params=global_dict,
+            momentum=self.momentum,
         )
 
         # Update global model parameters without overwriting layers intended to be skipped

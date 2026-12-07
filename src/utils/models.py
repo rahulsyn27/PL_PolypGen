@@ -72,8 +72,15 @@ MODELS = {
 }
 
 
-def create_model(model_name: str = "resnet18", dataset_name: str = "polypgen", pretrained: bool = False) -> nn.Module:
-    num_classes = NUM_CLASSES.get(dataset_name, 2)
+def create_model(
+    model_name: str = "resnet18",
+    dataset_name: str = "polypgen",
+    pretrained: bool = False,
+    num_classes: Optional[int] = None,
+) -> nn.Module:
+    """num_classes overrides the NUM_CLASSES table (HyperKvasir's class count depends on its filter)."""
+    if num_classes is None:
+        num_classes = NUM_CLASSES.get(dataset_name, 2)
     in_channels = INPUT_CHANNELS.get(dataset_name, 3)
     if model_name in MODELS:
         return MODELS[model_name](num_classes=num_classes, in_channels=in_channels, pretrained=pretrained)
